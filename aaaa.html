@@ -1,0 +1,115 @@
+<!DOCTYPE html>
+<html lang="pt-br">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Neon Jukebox V2</title>
+    <link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0/css/all.min.css" rel="stylesheet">
+    <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;500;700&display=swap" rel="stylesheet">
+    
+    <style>
+        :root { --primary: #00f2ff; --secondary: #7000ff; --danger: #ff0055; --text: #ffffff; }
+        body { font-family: 'Outfit', sans-serif; margin: 0; height: 100vh; display: flex; justify-content: center; align-items: center; background: linear-gradient(135deg, #0f0c29, #302b63, #24243e); color: var(--text); overflow: hidden; }
+        .card { background: rgba(255, 255, 255, 0.05); backdrop-filter: blur(15px); border: 1px solid rgba(255, 255, 255, 0.1); border-radius: 30px; padding: 40px; width: 320px; text-align: center; box-shadow: 0 20px 50px rgba(0,0,0,0.5); position: relative; }
+        h2 { text-transform: uppercase; letter-spacing: 2px; margin-bottom: 5px; background: linear-gradient(to right, var(--primary), #fff); -webkit-background-clip: text; -webkit-text-fill-color: transparent; }
+        .status { font-size: 0.9rem; color: #aaa; margin-bottom: 30px; }
+        
+        select { width: 100%; padding: 15px; background: rgba(0,0,0,0.3); border: 1px solid rgba(255,255,255,0.2); border-radius: 12px; color: white; margin-bottom: 15px; outline: none; }
+        
+        button { width: 100%; padding: 15px; border: none; border-radius: 12px; cursor: pointer; font-weight: bold; text-transform: uppercase; margin-bottom: 10px; transition: 0.3s; }
+        .btn-play { background: linear-gradient(90deg, var(--secondary), var(--primary)); color: #000; }
+        .btn-play:hover { transform: scale(1.05); box-shadow: 0 0 20px rgba(0, 242, 255, 0.4); }
+        
+        .btn-logout { background: transparent; border: 1px solid var(--danger); color: var(--danger); font-size: 0.8rem; padding: 10px; margin-top: 20px; }
+        .btn-logout:hover { background: var(--danger); color: white; }
+
+        .btn-ctrl { background: rgba(255,255,255,0.1); color: white; font-size: 1.2rem; width: 60px; height: 60px; border-radius: 50%; display: inline-flex; justify-content: center; align-items: center; margin: 0 5px; }
+        .btn-ctrl:hover { background: rgba(255,255,255,0.2); }
+        .btn-back { background: transparent; color: #aaa; margin-top: 20px; font-size: 0.8rem; }
+        .btn-back:hover { color: white; }
+
+        .hidden { display: none; }
+        .fade-in { animation: fadeIn 0.5s forwards; }
+        @keyframes fadeIn { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: translateY(0); } }
+    </style>
+</head>
+<body>
+
+    <div class="card fade-in">
+        <h2>Jukebox TCP</h2>
+        <p class="status" id="status-txt">Sessão Ativa</p>
+
+        <div id="screen-list">
+            <select id="song-list"><option>Carregando...</option></select>
+            <button class="btn-play" onclick="play()">▶ Iniciar</button>
+            <button class="btn-logout" onclick="logout()">
+                <i class="fas fa-sign-out-alt"></i> Deslogar
+            </button>
+        </div>
+
+        <div id="screen-ctrl" class="hidden">
+            <div style="margin-bottom: 20px;">
+                <button class="btn-ctrl" onclick="cmd('pause')"><i class="fas fa-pause"></i></button>
+                <button class="btn-ctrl" style="background: white; color: black" onclick="cmd('resume')"><i class="fas fa-play"></i></button>
+            </div>
+            <button class="btn-back" onclick="stop()"><i class="fas fa-arrow-left"></i> Voltar ao Menu</button>
+        </div>
+    </div>
+
+    <script>
+        const API = "http://127.0.0.1:8080";
+        const statusTxt = document.getElementById('status-txt');
+
+        window.onload = async () => {
+            try {
+                const res = await fetch(`${API}/listar`);
+                const lista = await res.json();
+                if(lista.length === 0) throw new Error();
+                
+                const sel = document.getElementById('song-list');
+                sel.innerHTML = "";
+                lista.forEach(m => {
+                    const opt = document.createElement('option');
+                    opt.value = m;
+                    opt.innerText = m.replace('.wav', '').toUpperCase();
+                    sel.appendChild(opt);
+                });
+            } catch { statusTxt.innerText = "Aguardando login no terminal..."; }
+        };
+
+        async function play() {
+            const musica = document.getElementById('song-list').value;
+            await fetch(`${API}/selecionar?musica=${musica}`);
+            
+            document.getElementById('screen-list').classList.add('hidden');
+            document.getElementById('screen-ctrl').classList.remove('hidden');
+            statusTxt.innerText = "Tocando: " + musica;
+            statusTxt.style.color = "#00f2ff";
+        }
+
+        async function cmd(a) { 
+            await fetch(`${API}/${a}`); 
+            if(a==='pause') statusTxt.innerText = "Pausado";
+            if(a==='resume') statusTxt.innerText = "Tocando...";
+        }
+
+        async function stop() {
+            await fetch(`${API}/stop`);
+            resetUI();
+        }
+
+        async function logout() {
+            await fetch(`${API}/logout`);
+            alert("Deslogado! Verifique o terminal.");
+            location.reload();
+        }
+
+        function resetUI() {
+            document.getElementById('screen-ctrl').classList.add('hidden');
+            document.getElementById('screen-list').classList.remove('hidden');
+            statusTxt.innerText = "Sessão Ativa";
+            statusTxt.style.color = "#aaa";
+        }
+    </script>
+</body>
+</html>
