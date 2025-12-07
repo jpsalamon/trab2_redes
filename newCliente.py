@@ -4,23 +4,55 @@ import threading
 import time
 import os
 import sys
-from contextlib import contextmanager
 import json
+import tkinter as tk
+from tkinter import messagebox
 
-# Configurações
+# ==========================================================
+# 1. CONFIGURAÇÕES E VARIÁVEIS GLOBAIS
+# ==========================================================
 HOST = '127.0.0.1'
 PORT = 65433
 PACKAGE_SIZE = 4096
 CHAVE = 42
 
-def processar_dados(dados, chave):
-    """Aplica a operação XOR (encripta/decripta)"""
-    return bytes([b ^ chave for b in dados])
-
+# Variáveis de Estado
+client_socket = None
 tocando = True
 parar = False
+lista_musicas = []
+thread_audio = None
 
-def limpa_socket(client_socket):
+# Elementos da Interface
+root = None
+entry_user = None
+entry_pass = None
+listbox = None
+lbl_status = None
+frame_login = None
+frame_player = None
+btn_play = None  # <--- NOVA VARIÁVEL GLOBAL IMPORTANTE
+
+# Cores
+COR_FUNDO = "#121212"
+COR_CARD = "#1e1e1e"
+COR_TEXTO = "#e0e0e0"
+COR_DESTAQUE = "#1db954"
+COR_VERMELHO = "#e74c3c"
+COR_AZUL = "#3498db"
+COR_LARANJA = "#f39c12"
+COR_LISTA_BG = "#282828"
+COR_DESABILITADO = "#444444" # Cor para o botão travado
+
+# ==========================================================
+# 2. LÓGICA DE BACKEND
+# ==========================================================
+
+def processar_dados(dados, chave):
+    return bytes([b ^ chave for b in dados])
+
+def limpa_socket():
+    global client_socket
     if not client_socket: return
     client_socket.settimeout(0.1)
     try:
@@ -30,19 +62,16 @@ def limpa_socket(client_socket):
     except: pass
     finally: client_socket.settimeout(None)
 
-def ouvir_musica(client_socket, stream, tamanho_total):
-    global tocando, parar
+def ouvir_musica(stream, tamanho_total):
+    global tocando, parar, client_socket
     
-    # Timeout mais tolerante
-    client_socket.settimeout(10.0) 
+    client_socket.settimeout(10.0)
     current_size = 0
-    
-    # === SISTEMA DE BUFFER (ANTI-TRAVAMENTO) ===
     BUFFER_ALVO = 10 
     buffer_interno = []
     pre_carregando = True 
     
-    print(">>> Carregando buffer (Aguarde)...")
+    print(">>> Thread de Áudio Iniciada")
     
     while current_size < tamanho_total:
         if parar: break
@@ -59,7 +88,9 @@ def ouvir_musica(client_socket, stream, tamanho_total):
         
         try:
             data_encrypted = client_socket.recv(read_size)
-            if not data_encrypted: break
+            if not data_encrypted: 
+                fechar_por_erro_thread()
+                break
             
             data_decrypted = processar_dados(data_encrypted, CHAVE)
             current_size += len(data_decrypted)
@@ -68,168 +99,253 @@ def ouvir_musica(client_socket, stream, tamanho_total):
                 buffer_interno.append(data_decrypted)
                 if len(buffer_interno) >= BUFFER_ALVO:
                     pre_carregando = False
-                    print(">>> Reproduzindo!")
-                    # Solta o que acumulou
                     for chunk in buffer_interno:
                         stream.write(chunk)
                     buffer_interno = []
             else:
-                # Toca direto
                 stream.write(data_decrypted)
             
         except socket.timeout:
-            print("Aviso: Buffer vazio, aguardando servidor...")
+            print("Aviso: Buffer vazio...")
             continue
         except Exception as e:
-            print(f"Erro na reprodução: {e}")
+            print(f"Erro Crítico: {e}")
+            fechar_por_erro_thread()
             break
 
-    stream.stop_stream()
-    stream.close()
-
-def inicia_interacao(client_socket):
-    global tocando, parar
-    
     try:
-        dados = client_socket.recv(4096).decode()
-        if not dados: return
-        lista = json.loads(dados)
-    except:
-        print("Erro ao carregar lista.")
-        return
+        stream.stop_stream()
+        stream.close()
+    except: pass
+    
+    # === AQUI: SE A MÚSICA ACABAR SOZINHA, REATIVA O BOTÃO ===
+    root.after(0, resetar_botao_play)
+    print(">>> Thread de Áudio Finalizada")
 
-    while True:
-        time.sleep(0.5)
-        print("\n=== MENU ===")
-        print("Digite '0' para fechar")
-        for i, m in enumerate(lista, 1):
-            print(str(i).ljust(2), m)
-        
-        try:
-            entrada = input("Musica: ")
-            if entrada == '0':
-                break
-            
-            # --- PROTEÇÃO DE MENU (Não desconecta se errar) ---
-            comando_int = int(entrada)
-            if comando_int < 1 or comando_int > len(lista):
-                print(">> Opção inválida. Tente novamente.")
-                continue # Volta para o começo do loop
-                
-            print(f'Escolhido: {lista[comando_int-1]}')
-            
-        except ValueError:
-            print(">> Entrada inválida! Digite apenas o número da música.")
-            continue # Volta para o começo do loop
-            
-        # --- PROTEÇÃO DE QUEDA DE SERVIDOR ---
-        try:
-            client_socket.send(processar_dados(entrada.encode(), CHAVE))
-            
-            header_encrypted = client_socket.recv(100)
-            if not header_encrypted:
-                print(">> Conexão perdida com o servidor.")
-                break
-            
-            header_raw = processar_dados(header_encrypted, CHAVE).decode().strip()
-            
-        except (ConnectionResetError, BrokenPipeError):
-            print(">> O Servidor caiu ou foi desligado.")
-            break # Encerra o cliente
-        except Exception as e:
-            print(f">> Erro de comunicação: {e}")
-            break
-            
-        if header_raw == "fim" or not header_raw:
-           print("Servidor não encontrou ou enviou fim.")
-           limpa_socket(client_socket)
-           continue
-        
-        try:
-            partes_header = header_raw.split(',')
-            channels = int(partes_header[0])
-            width = int(partes_header[1])
-            rate = int(partes_header[2])
-            tamanho = int(partes_header[3])
+def fechar_por_erro_thread():
+    root.after(0, desligamento_emergencia)
 
-            p = pyaudio.PyAudio()
-                
-            stream = p.open(format=p.get_format_from_width(width),
-                            channels=channels,
-                            rate=rate,
-                            output=True,
-                            frames_per_buffer=PACKAGE_SIZE)
-            
-            tocando = True; parar = False 
-            
-            musica_thread = threading.Thread(target=ouvir_musica, args=(client_socket, stream, tamanho))
-            musica_thread.start()
-            
-            print("Comandos: r=resume, p=pause, s=stop")
-            
-            while musica_thread.is_alive():
-                # Input protegido também durante a música
-                try:
-                    user_cmd = input("Comando >> ")
-                    
-                    if user_cmd == 'r':
-                        tocando = True
-                        client_socket.send(processar_dados('r'.encode(), CHAVE))
-                    elif user_cmd == 'p':
-                        tocando = False
-                        client_socket.send(processar_dados('p'.encode(), CHAVE))
-                    elif user_cmd == 's':
-                        parar = True
-                        client_socket.send(processar_dados('s'.encode(), CHAVE))
-                        break 
-                    else:
-                        client_socket.send(processar_dados(user_cmd.encode(), CHAVE))
-                except (ConnectionResetError, BrokenPipeError):
-                    print(">> Servidor desconectou durante o comando.")
-                    parar = True
-                    break
+def desligamento_emergencia():
+    messagebox.showerror("Conexão Perdida", "O servidor caiu ou desconectou.")
+    fechar_aplicacao()
 
-            musica_thread.join()
-            p.terminate()
-            limpa_socket(client_socket)
-            print("Fim da reprodução.")
-            
-        except ValueError:
-            print(f"Erro header: {header_raw}")
-            limpa_socket(client_socket)
+# ==========================================================
+# 3. FUNÇÕES DE INTERAÇÃO (BOTÕES)
+# ==========================================================
 
-def conectar():
+def resetar_botao_play():
+    """Reativa o botão de play para ser usado novamente"""
+    if btn_play:
+        btn_play.config(state=tk.NORMAL, bg=COR_DESTAQUE, text="▶ REPRODUZIR", cursor="hand2")
+
+def cmd_login():
+    global client_socket, lista_musicas
+    user = entry_user.get()
+    pw = entry_pass.get()
+
     try:
         client_socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        client_socket.settimeout(5)
         client_socket.connect((HOST, PORT))
-        print(f'Conectado ao servidor {HOST}:{PORT}')
+        client_socket.settimeout(None)
         
-        print("--- ACESSO RESTRITO ---")
-        user = input("Usuário: ")
-        pw = input("Senha: ")
+        credenciais = f"{user}:{pw}"
+        client_socket.send(processar_dados(credenciais.encode(), CHAVE))
         
-        try:
-            credenciais = f"{user}:{pw}"
-            client_socket.send(processar_dados(credenciais.encode(), CHAVE))
-            
-            resp_raw = client_socket.recv(1024)
-            if not resp_raw: 
-                print("Servidor fechou conexão no login.")
-                return
+        resp_raw = client_socket.recv(1024)
+        if not resp_raw: raise ConnectionResetError
+        
+        resp = processar_dados(resp_raw, CHAVE).decode()
+        
+        if resp == "OK":
+            dados = client_socket.recv(4096).decode()
+            if not dados: raise ConnectionResetError
+            lista_musicas = json.loads(dados)
+            configurar_tela_player()
+        else:
+            messagebox.showerror("Erro", "Login Inválido")
+            client_socket.close()
 
-            resp = processar_dados(resp_raw, CHAVE).decode()
-            
-            if resp == "OK":
-                print(">> Login Sucesso!")
-                inicia_interacao(client_socket)
-            else:
-                print(">> ERRO: Login inválido.")
-        except ConnectionResetError:
-             print("Servidor caiu durante o login.")
+    except Exception:
+        messagebox.showerror("Erro", "Não foi possível conectar ao servidor.")
+
+def cmd_tocar():
+    global tocando, parar, thread_audio, client_socket
+    
+    try:
+        selecao = listbox.curselection()
+        if not selecao:
+            messagebox.showwarning("Aviso", "Selecione uma música!")
+            return
+
+        # === DESABILITA O BOTÃO PLAY IMEDIATAMENTE ===
+        btn_play.config(state=tk.DISABLED, bg=COR_DESABILITADO, text="⏳ TOCANDO...", cursor="arrow")
+
+        idx = selecao[0]
+        nome_musica = lista_musicas[idx]
+        cmd_envio = str(idx + 1)
         
+        parar = True
+        time.sleep(0.2)
+        parar = False
+        tocando = True
+        
+        client_socket.send(processar_dados(cmd_envio.encode(), CHAVE))
+        
+        header_encrypted = client_socket.recv(100)
+        if not header_encrypted: raise ConnectionResetError
+        
+        header_raw = processar_dados(header_encrypted, CHAVE).decode().strip()
+        
+        if header_raw == "fim" or not header_raw:
+            messagebox.showerror("Erro", "Arquivo não encontrado.")
+            limpa_socket()
+            resetar_botao_play() # Reativa se der erro
+            return
+
+        partes = header_raw.split(',')
+        p = pyaudio.PyAudio()
+        stream = p.open(format=p.get_format_from_width(int(partes[1])),
+                        channels=int(partes[0]), rate=int(partes[2]), 
+                        output=True, frames_per_buffer=PACKAGE_SIZE)
+
+        lbl_status.config(text=f"Reproduzindo: {nome_musica}", fg=COR_DESTAQUE)
+
+        thread_audio = threading.Thread(target=ouvir_musica, args=(stream, int(partes[3])))
+        thread_audio.daemon = True
+        thread_audio.start()
+
+    except Exception:
+        desligamento_emergencia()
+
+def cmd_pause():
+    global tocando
+    try:
+        tocando = False
+        client_socket.send(processar_dados('p'.encode(), CHAVE))
+        lbl_status.config(text="Status: PAUSADO", fg=COR_LARANJA)
+    except: desligamento_emergencia()
+
+def cmd_resume():
+    global tocando
+    try:
+        tocando = True
+        client_socket.send(processar_dados('r'.encode(), CHAVE))
+        lbl_status.config(text="Status: REPRODUZINDO", fg=COR_DESTAQUE)
+    except: desligamento_emergencia()
+
+def cmd_stop():
+    global parar
+    try:
+        parar = True
+        client_socket.send(processar_dados('s'.encode(), CHAVE))
+        lbl_status.config(text="Status: PARADO", fg="#888")
+        limpa_socket()
+        
+        # === REATIVA O BOTÃO PLAY ===
+        resetar_botao_play()
+        
+    except: desligamento_emergencia()
+
+def fechar_aplicacao():
+    if client_socket:
+        try:
+            client_socket.send(processar_dados('0'.encode(), CHAVE))
+        except: pass
         client_socket.close()
-    except ConnectionRefusedError:
-        print("Não foi possível conectar ao servidor (Verifique se ele está ligado).")
+    root.destroy()
+    sys.exit()
+
+# ==========================================================
+# 4. CONSTRUÇÃO DA INTERFACE
+# ==========================================================
+
+def criar_botao(pai, texto, cor, comando, width=None):
+    btn = tk.Button(pai, text=texto, bg=cor, fg="white", 
+                    font=("Segoe UI", 10, "bold"), relief="flat", 
+                    bd=0, cursor="hand2", command=comando, width=width)
+    
+    # Só aplica hover se o botão não estiver desabilitado
+    def entrar(e): 
+        if btn['state'] == tk.NORMAL:
+            btn.config(bg="#333333" if cor == COR_CARD else cor) 
+            
+    btn.bind("<Enter>", entrar)
+    
+    return btn
+
+def configurar_tela_player():
+    frame_login.pack_forget()
+    frame_player.pack(fill=tk.BOTH, expand=True)
+    
+    listbox.delete(0, tk.END)
+    for m in lista_musicas:
+        icone = "🔴" if "AO VIVO" in m else "🎵"
+        listbox.insert(tk.END, f" {icone}  {m}")
+
+def iniciar_gui():
+    global root, entry_user, entry_pass, listbox, lbl_status, frame_login, frame_player, btn_play
+    
+    root = tk.Tk()
+    root.title("Audio Client")
+    root.geometry("420x600")
+    root.configure(bg=COR_FUNDO)
+    root.protocol("WM_DELETE_WINDOW", fechar_aplicacao)
+
+    # --- TELA DE LOGIN ---
+    frame_login = tk.Frame(root, bg=COR_FUNDO)
+    frame_login.pack(fill=tk.BOTH, expand=True, padx=40, pady=40)
+
+    card = tk.Frame(frame_login, bg=COR_CARD, padx=20, pady=40)
+    card.place(relx=0.5, rely=0.5, anchor="center", width=340)
+
+    tk.Label(card, text="LOGIN", font=("Segoe UI", 24, "bold"), bg=COR_CARD, fg=COR_DESTAQUE).pack(pady=(0, 20))
+    
+    tk.Label(card, text="Usuário", bg=COR_CARD, fg="#aaa").pack(anchor="w")
+    entry_user = tk.Entry(card, bg="#333", fg="white", relief="flat", font=("Segoe UI", 12))
+    entry_user.pack(fill=tk.X, pady=(5, 15), ipady=5)
+
+    tk.Label(card, text="Senha", bg=COR_CARD, fg="#aaa").pack(anchor="w")
+    entry_pass = tk.Entry(card, show="•", bg="#333", fg="white", relief="flat", font=("Segoe UI", 12))
+    entry_pass.pack(fill=tk.X, pady=(5, 25), ipady=5)
+
+    criar_botao(card, "ENTRAR", COR_DESTAQUE, cmd_login).pack(fill=tk.X, ipady=5)
+
+    # --- TELA DO PLAYER ---
+    frame_player = tk.Frame(root, bg=COR_FUNDO)
+    
+    header = tk.Frame(frame_player, bg=COR_CARD, height=60)
+    header.pack(fill=tk.X)
+    header.pack_propagate(False)
+    tk.Label(header, text="SERVER AUDIO", font=("Segoe UI", 12, "bold"), bg=COR_CARD, fg=COR_DESTAQUE).pack(side=tk.LEFT, padx=15)
+
+    lbl_status = tk.Label(frame_player, text="Selecione uma música", fg="#888", bg=COR_FUNDO, font=("Segoe UI", 10))
+    lbl_status.pack(pady=(20, 5))
+
+    frame_lista = tk.Frame(frame_player, bg=COR_FUNDO)
+    frame_lista.pack(fill=tk.BOTH, expand=True, padx=20, pady=10)
+    
+    listbox = tk.Listbox(frame_lista, bg=COR_LISTA_BG, fg="white", font=("Segoe UI", 11), 
+                         height=10, relief="flat", selectbackground=COR_DESTAQUE, highlightthickness=0)
+    listbox.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+    
+    sb = tk.Scrollbar(frame_lista, orient="vertical", command=listbox.yview)
+    sb.pack(side=tk.RIGHT, fill="y")
+    listbox.config(yscrollcommand=sb.set)
+
+    # Botão Play (Declarado como Global)
+    btn_play = criar_botao(frame_player, "▶ REPRODUZIR", COR_DESTAQUE, cmd_tocar)
+    btn_play.pack(fill=tk.X, padx=20, pady=10, ipady=5)
+
+    frame_ctrl = tk.Frame(frame_player, bg=COR_FUNDO)
+    frame_ctrl.pack(fill=tk.X, padx=20, pady=(0, 30))
+    
+    # Botões de controle
+    criar_botao(frame_ctrl, "⏸ PAUSE", COR_LARANJA, cmd_pause, width=10).pack(side=tk.LEFT, padx=(0,5), expand=True, fill=tk.X)
+    criar_botao(frame_ctrl, "⏯ RESUME", COR_AZUL, cmd_resume, width=10).pack(side=tk.LEFT, padx=5, expand=True, fill=tk.X)
+    criar_botao(frame_ctrl, "⏹ STOP", COR_VERMELHO, cmd_stop, width=10).pack(side=tk.LEFT, padx=(5,0), expand=True, fill=tk.X)
+
+    root.mainloop()
 
 if __name__ == "__main__":
-    conectar()
+    iniciar_gui()
