@@ -2,177 +2,212 @@ import socket
 import select
 import threading
 import time
-import os
-import pyaudio
 import wave
+import pyaudio
+import json
 
 # Configurações do servidor
-HOST = '127.0.0.1'  # Endereço IP do servidor (localhost)
-PORT = 65433        # Porta que o servidor vai escutar
-MAX_CLIENTS = 3     # Número máximo de clientes simultâneos
+HOST = '0.0.0.0'
+PORT = 65433
 PACKAGE_SIZE = 4096
+CHAVE = 42 
 
-# Função para processar dados em uma thread separada
-def handle_client(client_socket, client_address):
-    print(f'Iniciando processamento para {client_address}')
+def processar_dados(dados, chave):
+    return bytes([b ^ chave for b in dados])
+
+# Variáveis Globais para o Rádio
+ID_PACOTE_AO_VIVO = 0 
+LOCK_RADIO = threading.Lock()
+BUFFER_AO_VIVO = b'' 
+STREAMING_ATIVO = False
+
+def iniciar_microfone_servidor():
+    global BUFFER_AO_VIVO, ID_PACOTE_AO_VIVO, STREAMING_ATIVO
     
-    while True:
-        try:
-            message = client_socket.recv(1024)
-            if not message:
-                print(f'Conexão encerrada por {client_address}')
-                break
-
-            message_decoded = message.decode()
-            print(f'Recebido de {client_address}: {message_decoded}')
-            
-            # if message_decoded.strip().lower() == 'fim':
-            #     print(f'Encerrando conexão com {client_address} devido à palavra-chave "fim".')
-            #     break
-            if message_decoded == 'fim':
-                print(f'Encerrando conexão com {client_address} devido à palavra-chave "fim".')
-                break
-            
-            if message_decoded == "Ai papai":
-                response = "sim".encode()
-                client_socket.send(response)
-                print("sim enviado")
-            time.sleep(1)
-
-            message = client_socket.recv(1024)
-            if not message:
-                print(f'Conexão encerrada por {client_address}')
-                break
-            message_decoded = message.decode()
-            print(message_decoded)
-
-            if message_decoded == "fim":
-                client_socket.send("fim".encode())
-                break
-
-            print("enviando arquivo para cliente...")
-
+    # Inicia normalmente, sem esconder logs
+    p = pyaudio.PyAudio()
+    
+    try:
+        stream = p.open(format=pyaudio.paInt16, channels=1, rate=44100, input=True, frames_per_buffer=PACKAGE_SIZE)
+        STREAMING_ATIVO = True
+        print("[SISTEMA] 🎙 Microfone ATIVADO.")
+        while True:
             try:
-                try:
-                    wf = wave.open(message_decoded, 'rb')
-                except FileNotFoundError:
-                    exit(1)
-                canais = wf.getnchannels()
-                largura = wf.getsampwidth()
-                taxa = wf.getframerate()
-                total_frames = wf.getnframes()
-                tamanho_bytes = total_frames * largura * canais
+                dados = stream.read(PACKAGE_SIZE, exception_on_overflow=False)
+                with LOCK_RADIO:
+                    BUFFER_AO_VIVO = dados
+                    ID_PACOTE_AO_VIVO += 1
+                
+                # Mantido o sleep para qualidade do áudio
+                time.sleep(0.001)
+                
+            except Exception as e:
+                print(f"[ERRO MIC] {e}")
+                break
+    except Exception as e:
+        print(f"[ERRO CRÍTICO] Mic falhou: {e}")
+        STREAMING_ATIVO = False
 
-                cabecalho_musica = f"{canais},{largura},{taxa},{tamanho_bytes}"
-                client_socket.send((cabecalho_musica.ljust(100)).encode())
-                bytes_enviados = 0
-                print("Enviando musica!")
-                read_size = PACKAGE_SIZE
-                while bytes_enviados < tamanho_bytes:
-                    data = wf.readframes(PACKAGE_SIZE)
-                    if not data:
-                        break
-                    bytes_enviados += len(data)
-                    client_socket.send(data)
+def ler_lista_musicas():
+    try:
+        with open('playlist.json', 'r') as arquivo:
+            lista = json.load(arquivo)
+            # ADICIONA O "AO VIVO" NA LISTA MANUALMENTE
+            lista.insert(0, "[AO VIVO]") 
+            return lista
+    except:
+        return ["[AO VIVO]"]
 
-
-                    # fsize = os.path.getsize("guilherme.txt")
-                    # print(fsize)
-                    # client_socket.send(str(fsize).encode())
-                    # time.sleep(1)
-                    # while (byte := f.read(PACKAGE_SIZE)):
-                    #     client_socket.send(byte)
-                    # print("arquivo enviado")
-                    # fim = "fim".encode()
-                    # client_socket.send(fim)
-            finally:
-                wf.close()
-                print("finalizando!")
-
-
-            # Aqui poderia ser feita uma operação mais pesada
-            # response = f'Eco: {message_decoded}'
-            # response = message_decoded
-            
-            
-            # print(f'RESPOSTA ENVIADA {response}\n')
-            # client_socket.sendall(response.encode())
-
-
-        
-        except ConnectionResetError:
-            print(f'Conexão foi forçada a encerrar por {client_address}')
-            break
-
-    client_socket.close()
-
-# Função principal para iniciar o servidor
-def start_server():
-    server_socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    server_socket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    server_socket.bind((HOST, PORT))
-    server_socket.listen()
+def handle_client(client_socket, client_address):
+    print(f'Nova conexão de {client_address}')
     
-    sockets_list = [server_socket]
-    clients = {}
-    threads = []
-
-    print(f'Servidor iniciado e escutando em {HOST}:{PORT}')
-
-    tempo_passado = time.time()
-
-    while True:
-        print(f'tempo: {time.time() - tempo_passado}')
-
-        # if time.time() - tempo_passado > 60:
-        #     break
+    # === BLOCO DE AUTENTICAÇÃO ===
+    try:
+        raw_auth = client_socket.recv(1024)
+        if not raw_auth: return
+        auth_decoded = processar_dados(raw_auth, CHAVE).decode().strip()
         
-        read_sockets, _, exception_sockets = select.select(sockets_list, [], sockets_list)
+        if ":" in auth_decoded:
+            usuario, senha = auth_decoded.split(":", 1)
+            try:
+                with open('usuarios.json', 'r') as f: db_usuarios = json.load(f)
+            except: db_usuarios = {}
 
-
-        for notified_socket in read_sockets:
-            if notified_socket == server_socket:
-                if len(clients) < MAX_CLIENTS:
-                    client_socket, client_address = server_socket.accept()
-                    
-                    sockets_list.append(client_socket)
-                    clients[client_socket] = client_address
-                    
-                    print(f'Nova conexão de {client_address}')
-                    
-                    # Cria uma thread para lidar com o cliente
-                    client_thread = threading.Thread(target=handle_client, args=(client_socket, client_address))
-                    client_thread.start()
-                    threads.append(client_thread)
-                else:
-                    print('Limite máximo de clientes atingido. Recusando nova conexão.')
-                    client_socket, client_address = server_socket.accept()
-                    client_socket.sendall(b'Servidor cheio. Tente novamente mais tarde.')
-                    client_socket.close()
+            if db_usuarios.get(usuario) == senha:
+                print(f"[{client_address}] LOGIN OK: {usuario}")
+                client_socket.send(processar_dados("OK".encode(), CHAVE))
             else:
-                # Apenas mantém a conexão ativa no select para evitar que ela seja desconectada
+                print(f"[{client_address}] LOGIN FALHOU.")
+                client_socket.send(processar_dados("ERRO".encode(), CHAVE))
+                print(f'{client_address} desconectou-se!')
+                client_socket.close(); return
+        else:
+            print(f'{client_address} desconectou-se!')
+            client_socket.close(); return
+    except:
+        print(f'{client_address} desconectou-se!')
+        client_socket.close(); return
+    # === FIM AUTENTICAÇÃO ===
+
+    try:
+        lista = ler_lista_musicas()
+        client_socket.send(json.dumps(lista).encode())
+        while True:
+            try:
+                # [RECEBE] Dados criptografados
+                raw_msg = client_socket.recv(1024)
+                if not raw_msg: break
+                
+                message_decoded = processar_dados(raw_msg, CHAVE).decode().strip()
+                
+                # --- PROTEÇÃO DE LÓGICA DO SERVIDOR ---
                 try:
-                    message = notified_socket.recv(1024)
-                    if not message:
-                        print(f'Conexão encerrada por {clients[notified_socket]}')
-                        sockets_list.remove(notified_socket)
-                        del clients[notified_socket]
-                        notified_socket.close()
-                except:
+                    idx_escolhido = int(message_decoded)
+                    if idx_escolhido == 0: break
+                    
+                    # Verifica se o índice existe na lista para não dar crash
+                    if idx_escolhido < 1 or idx_escolhido > len(lista):
+                        continue 
+                        
+                    musica_escolhida = lista[idx_escolhido-1]
+                except ValueError:
+                    # Se receber lixo que não é número, ignora e continua
                     continue
-            
-        
-        for notified_socket in exception_sockets:
-            sockets_list.remove(notified_socket)
-            del clients[notified_socket]
-            notified_socket.close()
+                # --------------------------------------
 
-    server_socket.close()
+                print(f"[{client_address}] Pediu: {musica_escolhida}")
 
-    # Garante que todas as threads sejam encerradas corretamente
-    for t in threads:
-        t.join()
+                # MODO AO VIVO
+                if musica_escolhida == "[AO VIVO]":
+                    print(f"[{client_address}] 🎙 Rádio Ao Vivo")
+                    
+                    info_texto = f"1,2,44100,{2*10**9}" 
+                    client_socket.send(processar_dados(info_texto.ljust(100).encode(), CHAVE))
+                    
+                    ultimo_id_enviado = 0
+                    parar = False
+                    
+                    while not parar:
+                        lista_leitura, _, _ = select.select([client_socket], [], [], 0.0)
+                        if len(lista_leitura) > 0:
+                            try:
+                                raw_cmd = client_socket.recv(1024)
+                                if not raw_cmd: parar = True
+                                else:
+                                    cmd = processar_dados(raw_cmd, CHAVE).decode()
+                                    if 's' in cmd: parar = True
+                            except: parar = True
+                        
+                        if ID_PACOTE_AO_VIVO > ultimo_id_enviado:
+                            dados_radio = None
+                            with LOCK_RADIO:
+                                dados_radio = BUFFER_AO_VIVO
+                                ultimo_id_enviado = ID_PACOTE_AO_VIVO
+                            
+                            if dados_radio:
+                                try:
+                                    client_socket.send(processar_dados(dados_radio, CHAVE))
+                                except: parar = True
+                        else:
+                            time.sleep(0.001)
+
+                else: # MODO ARQUIVO
+                    try:
+                        wf = wave.open(musica_escolhida, 'rb')
+                        canais = wf.getnchannels()
+                        largura = wf.getsampwidth()
+                        taxa = wf.getframerate()
+                        total_frames = wf.getnframes()
+                        tamanho_bytes = total_frames * largura * canais
+
+                        cabecalho = f"{canais},{largura},{taxa},{tamanho_bytes}"
+                        client_socket.send(processar_dados(cabecalho.ljust(100).encode(), CHAVE))
+                        
+                        bytes_enviados = 0
+                        tocando = True; parar = False
+
+                        while bytes_enviados < tamanho_bytes:
+                            r, _, _ = select.select([client_socket], [], [], 0.0)
+                            if r:
+                                raw_cmd = client_socket.recv(1024)
+                                cmd = processar_dados(raw_cmd, CHAVE).decode().lower()
+                                if 'p' in cmd: tocando = False
+                                elif 'r' in cmd: tocando = True
+                                elif 's' in cmd: parar = True; break
+                            
+                            if tocando:
+                                data = wf.readframes(PACKAGE_SIZE)
+                                if not data: break
+                                try:
+                                    client_socket.send(processar_dados(data, CHAVE))
+                                    bytes_enviados += len(data)
+                                except: break
+                            else: time.sleep(0.1)
+                        wf.close()
+                    except FileNotFoundError:
+                        client_socket.send(processar_dados("fim".ljust(100).encode(), CHAVE))
+
+            except ConnectionResetError: break
+            except Exception as e: 
+                print(f"Erro conexão: {e}")
+                break
+    finally:
+        print(f'{client_address} desconectou-se!')
+        client_socket.close()
 
 if __name__ == '__main__':
-    start_server()
+    servidor = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    servidor.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    servidor.bind((HOST, PORT))
+    servidor.listen(5)
+    
+    t_mic = threading.Thread(target=iniciar_microfone_servidor)
+    t_mic.daemon = True; t_mic.start()
 
+    print(f"SERVER ON {HOST}:{PORT}")
+    while True:
+        try:
+            conn, addr = servidor.accept()
+            t = threading.Thread(target=handle_client, args=(conn, addr))
+            t.daemon = True; t.start()
+        except: break
