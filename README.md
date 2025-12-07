@@ -1,77 +1,74 @@
-**Sistema de Streaming de Áudio via Socket TCP**
+# Sistema de Streaming de Áudio via Socket TCP
 
-Implementação de uma aplicação Cliente-Servidor para transmissão de áudio via rede utilizando sockets TCP em Python. O sistema suporta streaming de arquivos de áudio (.wav) e transmissão de voz em tempo real, com controle de fluxo, bufferização e autenticação de usuários.
+## Descrição
+Este projeto consiste na implementação de um sistema cliente-servidor para transmissão de áudio utilizando sockets TCP. O objetivo foi desenvolver uma solução que suporte tanto o streaming de arquivos de áudio (.wav) quanto a transmissão de voz em tempo real (microfone), aplicando conceitos de redes de computadores, programação concorrente (multithreading) e tratamento de fluxo de dados (bufferização).
 
-**Funcionalidades**
+## Tecnologias Utilizadas
+* **Linguagem de programação:** Python 3
+* **Bibliotecas:**
+    * `socket`: Comunicação de rede via TCP/IP.
+    * `threading`: Gerenciamento de múltiplas conexões e processos simultâneos.
+    * `pyaudio`: Captura e reprodução de áudio.
+    * `tkinter`: Interface gráfica do usuário.
+    * `wave`: Leitura de arquivos de áudio .wav.
+    * `json`: Persistência de dados de usuários e playlist.
+    * `sys`, `time`: Utilitários de sistema e controle de fluxo.
 
-Arquitetura Multithread: Gerenciamento de múltiplos clientes simultâneos sem bloqueio do servidor.
+## Como Executar
 
-**Modos de Transmissão:**
+### Requisitos
+* Python 3 instalado.
+* Biblioteca `pyaudio` instalada.
+    * **Linux (Ubuntu/Debian):** Requer a instalação prévia do PortAudio (`sudo apt-get install python3-pyaudio portaudio19-dev` `pip3 install pyaudio`).
+    * **Windows:** Instalar via pip (`pip install pyaudio`).
+* Biblioteca `tkinter` (geralmente nativa, mas pode exigir `sudo apt-get install python3-tk` no Linux).
 
-- Streaming de Arquivo: Leitura e envio de arquivos .wav.
+### Instruções de Execução
 
-- Tempo Real: Captura e transmissão do áudio do microfone do servidor (modo stream ao vivo). 
+1.  **Clone o repositório (ou extraia os arquivos):**
+    Certifique-se de que os arquivos `trabservidor.py`, `newCliente.py`, `usuarios.json`, `playlist.json` e os arquivos `.wav` estejam na mesma pasta.
 
-**Controle de Fluxo:** Implementação de comandos de Play, Pause, Resume e Stop.
+2.  **Execute o servidor:**
+    ```bash
+    python3 trabservidor.py
+    ```
+    *O servidor iniciará a escuta na porta 65433.*
 
-**Interface Gráfica:** Cliente com interface desenvolvida em tkinter.
+3.  **Execute o cliente:**
+    Abra um novo terminal para cada cliente que desejar conectar.
+    ```bash
+    python3 newCliente.py
+    ```
 
-**Autenticação:** Validação de credenciais baseada em arquivo JSON.
+## Como Testar
 
-**Segurança:** Criptografia de dados via operação XOR.
+**⚠️ Aviso Importante: Pré-requisitos de Configuração**
 
-**Resiliência:** Tratamento de desconexão abrupta e bufferização no cliente para prevenção de underrun.
+Para o correto funcionamento do sistema, é mandatório observar os seguintes pontos antes da execução:
 
-**Pré-requisitos**
+1.  **Ordem de Execução:** A ordem é **estrita**. O servidor deve estar ativo e em escuta **antes** que qualquer cliente tente se conectar.
+2.  **Arquivos de Áudio:** Os arquivos de música (formato `.wav`) devem estar baixados e localizados no **mesmo diretório** do script do servidor.
+3.  **Configuração da Playlist:** Os nomes exatos dos arquivos de áudio presentes na pasta devem estar listados no arquivo `playlist.json`.
+4.  **Base de Usuários:** Certifique-se de que o arquivo `usuarios.json` existe no diretório e contém as credenciais (usuário e senha) devidamente cadastradas.
 
-- Python 3 instalado.
+### Passo a Passo
 
-- Biblioteca pyaudio para manipulação de entrada e saída de som.
+1.  **Autenticação:** Ao iniciar o cliente, utilize as credenciais configuradas no arquivo `usuarios.json` (Exemplo: Usuário `admin`, Senha `admin123`).
+2.  **Streaming de Arquivo:** Na lista de reprodução, selecione um arquivo de música e clique em "REPRODUZIR". O áudio deve iniciar após o carregamento do buffer.
+3.  **Transmissão ao Vivo:** Selecione a opção "[AO VIVO]" na lista. Fale no microfone do computador onde o servidor está rodando para ouvir o áudio no cliente.
+4.  **Controle de Fluxo:** Utilize os botões "PAUSE", "RESUME" e "STOP" para verificar a responsividade do sistema durante a reprodução.
+5.  **Tratamento de Erros:** Interrompa o servidor durante uma transmissão para verificar o fechamento seguro da interface do cliente e faça autenticação de usuários inexistentes.
 
-**Instalação de bibliotecas**
+## Funcionalidades Implementadas
+* Arquitetura Cliente-Servidor com suporte a múltiplos clientes simultâneos (Multithreading).
+* Streaming de arquivos de áudio formato `.wav`.
+* Streaming de áudio em tempo real (captura de microfone do servidor).
+* Protocolo de aplicação customizado com criptografia simples (XOR) para ofuscação de dados.
+* Sistema de autenticação de usuários via arquivo JSON.
+* Interface gráfica utilizando Tkinter.
+* Implementação de buffer no cliente para prevenção de "underrun" (travamento de áudio).
+* Tratamento de desconexão abrupta (queda do servidor ou cliente).
 
-sudo apt-get install python3-pyaudio portaudio19-dev
-
-**Estrutura do Projeto**
-
-- trabservidor.py: Script do servidor. Gerencia conexões, captura de áudio e leitura de arquivos.
-
-- newCliente.py: Script do cliente. Gerencia a interface gráfica, buffer de áudio e reprodução.
-
-- usuarios.json: Banco de dados de usuários e senhas.
-
-- playlist.json: Lista de arquivos de áudio disponíveis.
-
-- *.wav: Arquivos de áudio para teste (devem estar no mesmo diretório do servidor).
-
-**Execução**
-
-A ordem de execução é estrita: o servidor deve estar ativo antes da conexão dos clientes.
-
-1. Iniciar o Servidor
-
-No terminal, execute:
-
-python3 trabservidor.py
-
-O servidor iniciará na porta 65433.
-
-2. Iniciar o Cliente
-
-Em outro terminal, execute:
-
-python3 newCliente.py
-
-**Roteiro de Teste**
-
-- Autenticação: Utilize as credenciais padrão (ex: Usuário admin, Senha admin123) presentes em usuarios.json.
-
-- Streaming de Arquivo: Após o login, selecione um arquivo da lista e clique em "REPRODUZIR".
-
-- Transmissão ao Vivo: Selecione a opção "[AO VIVO]" para receber o áudio do microfone do servidor.
-
-- Controles: Verifique a interrupção e retomada do áudio utilizando os botões "PAUSE", "RESUME" e "STOP".
-
-- Concorrência: Execute múltiplas instâncias do cliente simultaneamente para validar o suporte a múltiplos usuários.
-
-- Tratamento de Erros: Interrompa o servidor durante uma transmissão para verificar o fechamento seguro da interface do cliente e faça autenticação de usuários inexistentes.
+## Possíveis Melhorias Futuras
+* Implementação de chat de texto paralelo ao streaming de áudio.
+* Controle de volume na interface do cliente.
